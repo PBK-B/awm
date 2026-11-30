@@ -1,6 +1,9 @@
 package version
 
-import "strings"
+import (
+	"runtime/debug"
+	"strings"
+)
 
 const devBase = "v0.0.1"
 
@@ -21,6 +24,30 @@ var (
 func String() string {
 	if Tag != "" {
 		return releaseVersion(Tag, Commit, parseDirty(Dirty))
+	}
+	info, _ := debug.ReadBuildInfo()
+	return buildVersion(info)
+}
+
+func buildVersion(info *debug.BuildInfo) string {
+	if info == nil {
+		return devVersion(GeneratedCommit, GeneratedDirty)
+	}
+	var commit string
+	var dirty bool
+	for _, setting := range info.Settings {
+		switch setting.Key {
+		case "vcs.revision":
+			commit = setting.Value
+		case "vcs.modified":
+			dirty = parseDirty(setting.Value)
+		}
+	}
+	if commit != "" {
+		return devVersion(commit, dirty)
+	}
+	if info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
 	}
 	return devVersion(GeneratedCommit, GeneratedDirty)
 }
