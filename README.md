@@ -154,6 +154,14 @@ awm status
 
 `awm add` uses `git submodule add` and passes git output through unchanged. If git fails, awm adds a final error line that identifies the failing upstream command.
 
+Add a dependency from a local repository by path:
+
+```bash
+awm add ../xxx
+```
+
+The local repository's `origin` must be a shareable URL, and the checked-out commit must already be pushed to it.
+
 ## Editor Launch
 
 Open the current workspace:
@@ -204,7 +212,7 @@ awm config editor opencode --project
 
 ```bash
 awm init [--name <name>] [--open] [--editor <editor>] [--yes]
-awm add <url> [name] [--role <role>] [--branch <branch>] [--purpose <text>]
+awm add <url|path> [name] [--role <role>] [--branch <branch>] [--purpose <text>]
 awm remove <name>
 awm list [--role <role>] [--json]
 awm info

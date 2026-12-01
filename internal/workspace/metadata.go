@@ -64,6 +64,9 @@ type LockEntry struct {
 	Dirty           bool   `json:"dirty"`
 	Installed       bool   `json:"installed"`
 	LastCheckedAt   string `json:"last_checked_at"`
+	// LocalSourcePath 是 awm add 时使用的本地仓库绝对路径，仅作安装时的对象缓存。
+	// 路径不存在或不是仓库根目录时忽略，回退到 URL。omitempty 让没有本地来源的条目保持原样。
+	LocalSourcePath string `json:"local_source_path,omitempty"`
 }
 
 type LocalMetadata struct {
