@@ -21,11 +21,9 @@ const (
 func setupInsteadOf(t *testing.T, remoteRoot string) {
 	t.Helper()
 	cfg := filepath.Join(t.TempDir(), "gitconfig")
-	content := "[url \"" + remoteRoot + "/\"]\n\tinsteadOf = git@example.com:org/\n" +
-		"[protocol \"file\"]\n\tallow = always\n"
-	if err := os.WriteFile(cfg, []byte(content), 0644); err != nil {
-		t.Fatal(err)
-	}
+	// Use slash separators for the URL prefix and let Git quote the config key.
+	runTestGit(t, remoteRoot, "config", "--file", cfg, "url."+filepath.ToSlash(remoteRoot)+"/.insteadOf", "git@example.com:org/")
+	runTestGit(t, remoteRoot, "config", "--file", cfg, "protocol.file.allow", "always")
 	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
 }
 

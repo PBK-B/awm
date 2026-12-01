@@ -23,7 +23,7 @@ func TestIsLocalSource(t *testing.T) {
 	cases := map[string]bool{
 		"../xxx":                         true,
 		"./xxx":                          true,
-		"/abs/xxx":                       true,
+		filepath.Join(dir, "missing"):    true,
 		dir:                              true,
 		"git@github.com:org/xxx.git":     false,
 		"https://github.com/org/xxx.git": false,
@@ -52,7 +52,7 @@ func TestResolveLocalRepo(t *testing.T) {
 
 	t.Run("origin is local path", func(t *testing.T) {
 		repo := filepath.Join(base, "local-origin")
-		newSourceRepo(t, repo, "/some/local/path")
+		newSourceRepo(t, repo, filepath.Join(base, "local-upstream"))
 		if _, _, err := resolveLocalRepo(repo); err == nil {
 			t.Fatal("expected error when origin is a local path")
 		}
