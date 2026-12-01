@@ -13,10 +13,20 @@ import (
 func IsRepo() bool { return exec.Command("git", "rev-parse", "--is-inside-work-tree").Run() == nil }
 
 func Run(args ...string) error {
+	return run(exec.Command("git", args...))
+}
+
+// RunCLocale runs Git with stable diagnostic text for callers that classify errors.
+func RunCLocale(args ...string) error {
 	cmd := exec.Command("git", args...)
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	return run(cmd)
+}
+
+func run(cmd *exec.Cmd) error {
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("git %s failed: %v\n%s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("git %s failed: %w\n%s", strings.Join(cmd.Args[1:], " "), err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -39,7 +49,7 @@ func Output(args ...string) (string, error) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("git %s failed: %v\n%s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		return "", fmt.Errorf("git %s failed: %w\n%s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return strings.TrimSpace(stdout.String()), nil
 }

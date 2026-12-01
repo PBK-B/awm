@@ -2,16 +2,22 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/pbk-b/awm/internal/gitutil"
 	"github.com/pbk-b/awm/internal/workspace"
 )
 
 func cmdAdd(args []string) error {
+	return addWithFetch(args, gitutil.RunCLocale)
+}
+
+func addWithFetch(args []string, fetch func(...string) error) error {
 	var gitPassthrough []string
 	for i, a := range args {
 		if a == "--" {
@@ -74,18 +80,27 @@ func cmdAdd(args []string) error {
 	gitArgs = append(gitArgs, gitPassthrough...)
 	// clone 源：本地仓库用绝对路径，远程仓库用 URL。
 	cloneSource := url
+	var previous submoduleAddState
 	if localDir != "" {
 		cloneSource = localDir
+		previous = captureSubmoduleAddState(path, gitPassthrough)
 	}
 	gitArgs = append(gitArgs, cloneSource, path)
 	if err := gitutil.RunPassthrough("add", gitArgs...); err != nil {
 		return err
 	}
 	if localDir != "" {
-		if err := finishLocalAdd(path, url); err != nil {
-			// 验证失败时撤销刚添加的 submodule，不在声明文件或工作区留下残留。
-			_ = removeSubmodule(path)
-			return err
+		// Remember what Git wrote before fetch, so rollback can preserve intervening edits.
+		setupErr := setLocalAddURL(path, url)
+		added := captureAddedSubmodule(path)
+		if setupErr == nil {
+			setupErr = finishLocalAdd(path, url, fetch)
+		}
+		if setupErr != nil {
+			if err := rollbackSubmoduleAdd(path, previous, added); err != nil {
+				return errors.Join(setupErr, fmt.Errorf("awm add: rollback incomplete: %w", err))
+			}
+			return setupErr
 		}
 	}
 
@@ -105,20 +120,22 @@ func cmdAdd(args []string) error {
 	return nil
 }
 
-// finishLocalAdd 把刚从本地 clone 的副本切换到远程地址，并确认它的提交已推送到远程。
-// 任何一步失败，调用方都会撤销 submodule。
-func finishLocalAdd(path, remote string) error {
+func setLocalAddURL(path, remote string) error {
 	// set-url 同时更新 .gitmodules 和 submodule 自身的 origin，两者都指向远程。
 	if err := gitutil.Run("submodule", "set-url", "--", path, remote); err != nil {
 		return err
 	}
 	// .gitmodules 是共享文件，需要与 gitlink 一起暂存。
-	if err := gitutil.Run("add", ".gitmodules"); err != nil {
-		return err
-	}
+	return gitutil.Run("add", ".gitmodules")
+}
+
+// finishLocalAdd verifies the checked-out commit against the refreshed remote branches.
+func finishLocalAdd(path, remote string, fetch func(...string) error) error {
 	// 从远程获取引用。--prune 删除 clone 时从本地仓库复制来的旧 origin/* 引用，
 	// 否则未推送的本地提交会被误判为已在远程。
-	if err := gitutil.Run("-C", path, "fetch", "--prune", "origin"); err != nil {
+	if err := fetchWithRefRetry(func() error {
+		return fetch("-C", path, "fetch", "--prune", "origin")
+	}); err != nil {
 		return fmt.Errorf("cannot fetch %s: %w", remote, err)
 	}
 	commit := gitutil.Commit(path)
@@ -133,21 +150,31 @@ func finishLocalAdd(path, remote string) error {
 	return nil
 }
 
-// removeSubmodule 撤销 git submodule add 留下的全部状态：
-// 反初始化、删除 gitlink 和 .gitmodules 条目，并删除 .git/modules/<path> 中的仓库数据。
-// 只用于添加失败时的回滚。已提交的依赖不能用它删除，因为 git rm 会删除 index 中的记录。
-func removeSubmodule(path string) error {
-	// 未初始化时 deinit 会失败，忽略即可，后面的 rm 会清理剩余状态。
-	_ = gitutil.Run("submodule", "deinit", "-f", "--", path)
-	if err := gitutil.Run("rm", "-f", "--", path); err != nil {
+func fetchWithRefRetry(fetch func() error) error {
+	err := fetch()
+	if err == nil || !isFetchRefConflict(err) {
 		return err
 	}
-	// git rm 默认不删除 .git/modules 中的数据，需要手动删除。
-	dir, err := submoduleGitDir(path)
-	if err != nil {
-		return err
+	if retryErr := fetch(); retryErr != nil {
+		return errors.Join(err, fmt.Errorf("fetch retry failed: %w", retryErr))
 	}
-	return os.RemoveAll(dir)
+	return nil
+}
+
+func isFetchRefConflict(err error) bool {
+	conflict := false
+	for _, line := range strings.Split(err.Error(), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "error: fetching ref refs/remotes/origin/") &&
+			strings.HasSuffix(line, " failed: incorrect old value provided") {
+			conflict = true
+		} else if strings.HasPrefix(line, "error:") || strings.HasPrefix(line, "fatal:") ||
+			strings.HasPrefix(line, "remote: error:") || strings.HasPrefix(line, "remote: fatal:") ||
+			strings.HasPrefix(line, "! ") {
+			return false
+		}
+	}
+	return conflict
 }
 
 func cmdRemove(args []string) error {

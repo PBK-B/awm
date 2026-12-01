@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/pbk-b/awm/internal/gitutil"
 	"github.com/pbk-b/awm/internal/workspace"
 )
 
@@ -172,6 +174,130 @@ func TestAddLocalRejectsMissingOrigin(t *testing.T) {
 	}
 	if workspace.Exists(testDepPath) {
 		t.Fatal("dependency directory created despite error")
+	}
+}
+
+const fetchRefConflict = "error: fetching ref refs/remotes/origin/main failed: incorrect old value provided"
+
+func TestAddLocalRetriesFetchRefConflict(t *testing.T) {
+	newFixture(t)
+	calls := 0
+	err := addWithFetch([]string{"../xxx"}, func(args ...string) error {
+		calls++
+		if calls == 1 {
+			return errors.New(fetchRefConflict)
+		}
+		return gitutil.Run(args...)
+	})
+	if err != nil || calls != 2 {
+		t.Fatalf("add error = %v, fetch calls = %d, want success after two fetches", err, calls)
+	}
+	m, err := workspace.ReadMetadata()
+	if err != nil || m.Dependencies["xxx"].Path != testDepPath {
+		t.Fatalf("metadata = %#v, error = %v", m, err)
+	}
+	l, err := workspace.ReadLock()
+	commit := runTestGit(t, testDepPath, "rev-parse", "HEAD")
+	if err != nil || l.Dependencies["xxx"].Commit != commit {
+		t.Fatalf("lock = %#v, error = %v, want commit %s", l, err, commit)
+	}
+	if index := runTestGit(t, ".", "ls-files", "--stage", "--", testDepPath); !strings.HasPrefix(index, "160000 "+commit+" 0\t") {
+		t.Fatalf("gitlink = %q, want commit %s", index, commit)
+	}
+}
+
+func TestAddLocalFetchFailureRollsBackWithoutGitlink(t *testing.T) {
+	newFixture(t)
+	runTestGit(t, ".", "config", "--file", ".gitmodules", "submodule.other.path", ".agents/workspace/other")
+	runTestGit(t, ".", "config", "--file", ".gitmodules", "submodule.other.url", testRemoteURL)
+	runTestGit(t, ".", "add", ".gitmodules")
+	beforeFile := testReadFile(t, ".gitmodules")
+	beforeIndex := runTestGit(t, ".", "ls-files", "--stage", "--", ".gitmodules")
+	args := []string{"../xxx", "--", "--name", "custom/Folio"}
+	calls := 0
+	err := addWithFetch(args, func(...string) error {
+		calls++
+		if calls == 1 {
+			runTestGit(t, ".", "update-index", "--force-remove", "--", testDepPath)
+		}
+		return errors.New(fetchRefConflict)
+	})
+	if err == nil || calls != 2 || !strings.Contains(err.Error(), "fetch retry failed") || strings.Contains(err.Error(), "rollback incomplete") {
+		t.Fatalf("add error = %v, fetch calls = %d, want two fetch failures and a complete rollback", err, calls)
+	}
+	if got := testReadFile(t, ".gitmodules"); got != beforeFile {
+		t.Fatalf("working .gitmodules = %q, want %q", got, beforeFile)
+	}
+	if got := runTestGit(t, ".", "ls-files", "--stage", "--", ".gitmodules"); got != beforeIndex {
+		t.Fatalf("staged .gitmodules = %q, want %q", got, beforeIndex)
+	}
+	gitDir, err := submoduleGitDir("custom/Folio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{testDepPath, gitDir, workspace.LockPath} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s was not removed: %v", path, err)
+		}
+	}
+	config, err := readSubmoduleConfig()
+	if err != nil || len(config) != 0 {
+		t.Fatalf("local submodule configuration = %#v, error = %v", config, err)
+	}
+	if err := cmdAdd(args); err != nil {
+		t.Fatalf("rerun after rollback: %v", err)
+	}
+}
+
+func TestAddLocalRollbackReportsChangedWorktree(t *testing.T) {
+	newFixture(t)
+	localFile := filepath.Join(testDepPath, "keep.txt")
+	failed := errors.New("fatal: authentication failed")
+	calls := 0
+	err := addWithFetch([]string{"../xxx"}, func(...string) error {
+		calls++
+		if err := os.WriteFile(localFile, []byte("local work"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		return failed
+	})
+	if calls != 1 || !errors.Is(err, failed) || !strings.Contains(err.Error(), "rollback incomplete") || !strings.Contains(err.Error(), testDepPath) {
+		t.Fatalf("add error = %v, fetch calls = %d, want original error and rollback details", err, calls)
+	}
+	if got := testReadFile(t, localFile); got != "local work" {
+		t.Fatalf("worktree file = %q", got)
+	}
+	if got := runTestGit(t, ".", "ls-files", "--stage", "--", ".gitmodules", testDepPath); got != "" {
+		t.Fatalf("rollback left index entries: %s", got)
+	}
+}
+
+func TestAddLocalRollbackPreservesReusedGitDir(t *testing.T) {
+	newFixture(t)
+	if err := cmdAdd([]string{"../xxx"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdRemove([]string{"xxx"}); err != nil {
+		t.Fatal(err)
+	}
+	gitDir, err := submoduleGitDir(testDepPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(gitDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := errors.New("fatal: authentication failed")
+	err = addWithFetch([]string{"../xxx"}, func(...string) error { return failed })
+	if !errors.Is(err, failed) || strings.Contains(err.Error(), "rollback incomplete") {
+		t.Fatalf("add error = %v, want fetch failure and complete rollback", err)
+	}
+	if after, err := os.Stat(gitDir); err != nil || !os.SameFile(before, after) {
+		t.Fatalf("original module Git directory was not preserved: %v", err)
+	}
+	if err := cmdAdd([]string{"../xxx"}); err != nil {
+		t.Fatalf("rerun with reused Git directory: %v", err)
 	}
 }
 
